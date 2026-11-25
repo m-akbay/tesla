@@ -1,0 +1,11 @@
+# Editor and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local DDEV-generated files
+.ddev/.webimageBuild/
+.ddev/.dbimageBuild/
+.ddev/traefik/
+.ddev/db_snapshots/
