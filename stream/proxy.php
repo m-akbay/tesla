@@ -43,50 +43,6 @@ function register_media_host(string $url): void {
     if (!in_array($host, $hosts, true)) { $hosts[] = $host; $_SESSION['xtream']['hosts'] = $hosts; }
 }
 
-function live_m3u_data(array $acc): ?array {
-    $cache = $_SESSION['xtream']['m3u_cache'] ?? null;
-    if (is_array($cache) && ($cache['expires'] ?? 0) > time()) return $cache['data'];
-
-    $query = http_build_query(['username'=>$acc['username'], 'password'=>$acc['password'], 'type'=>'m3u_plus', 'output'=>'ts']);
-    $url = $acc['server'].'/get.php?'.$query;
-    $ctx = stream_context_create(['http'=>['timeout'=>45, 'ignore_errors'=>true, 'header'=>"User-Agent: TeslaStream/1.0\r\n"]]);
-    $body = @file_get_contents($url, false, $ctx);
-    if (!is_string($body) || !str_contains($body, '#EXTM3U')) return null;
-
-    $streams = []; $categories = []; $categoryIds = []; $sources = []; $pending = null; $id = 0;
-    foreach (preg_split('/\r?\n/', $body) as $line) {
-        $line = trim($line);
-        if (str_starts_with($line, '#EXTINF:')) {
-            $comma = strpos($line, ',');
-            $title = $comma === false ? '' : trim(substr($line, $comma + 1));
-            preg_match_all('/([a-zA-Z0-9_-]+)="([^"]*)"/', $line, $matches, PREG_SET_ORDER);
-            $attrs = [];
-            foreach ($matches as $match) $attrs[strtolower($match[1])] = html_entity_decode($match[2], ENT_QUOTES | ENT_HTML5, 'UTF-8');
-            $pending = ['name'=>$attrs['tvg-name'] ?? ($title ?: 'İsimsiz'), 'icon'=>$attrs['tvg-logo'] ?? '', 'category'=>$attrs['group-title'] ?? 'Genel'];
-            if ($title !== '' && empty($attrs['tvg-name'])) $pending['name'] = $title;
-            continue;
-        }
-        if (!$pending || $line === '' || str_starts_with($line, '#')) continue;
-        $parts = parse_url($line);
-        if (!$parts || !in_array($parts['scheme'] ?? '', ['http', 'https'], true) || empty($parts['host'])) { $pending = null; continue; }
-        $group = $pending['category'];
-        if (!isset($categoryIds[$group])) {
-            $categoryIds[$group] = (string)(count($categoryIds) + 1);
-            $categories[] = ['category_id'=>$categoryIds[$group], 'category_name'=>$group];
-        }
-        $streamId = (string)++$id;
-        $ext = strtolower(pathinfo($parts['path'] ?? '', PATHINFO_EXTENSION));
-        if (!in_array($ext, ['m3u8','ts','m2ts'], true)) $ext = 'ts';
-        $streams[] = ['stream_id'=>$streamId, 'name'=>$pending['name'], 'stream_icon'=>$pending['icon'], 'category_id'=>$categoryIds[$group], 'container_extension'=>$ext];
-        $sources[$streamId] = $line;
-        $pending = null;
-    }
-    if (!$streams) return null;
-    $data = ['categories'=>$categories, 'streams'=>$streams, 'sources'=>$sources];
-    $_SESSION['xtream']['m3u_cache'] = ['expires'=>time()+120, 'data'=>$data];
-    return $data;
-}
-
 function upstream(string $url, bool $stream = false, int $redirects = 0): never {
     $acc = account();
     $target = parse_url($url);
@@ -107,15 +63,14 @@ function upstream(string $url, bool $stream = false, int $redirects = 0): never 
     $sent = false;
     $opts = [CURLOPT_RETURNTRANSFER => !$stream || $manifest, CURLOPT_FOLLOWLOCATION => false, CURLOPT_CONNECTTIMEOUT => 12,
         CURLOPT_TIMEOUT => $stream && !$manifest ? 0 : 30, CURLOPT_SSL_VERIFYPEER => true, CURLOPT_SSL_VERIFYHOST => 2,
-        CURLOPT_USERAGENT => 'TeslaStream/1.0', CURLOPT_HEADERFUNCTION => static function ($curl, $line) use (&$headers, &$status) {
+        CURLOPT_USERAGENT => 'TeslaStream/1.0', CURLOPT_RESOLVE => [
+            $host.':'.$port.':'.(str_contains($ips[0], ':') ? '['.$ips[0].']' : $ips[0])
+        ], CURLOPT_HEADERFUNCTION => static function ($curl, $line) use (&$headers, &$status) {
             $length = strlen($line);
             if (preg_match('~^HTTP/\S+\s+(\d+)~', $line, $m)) $status = (int)$m[1];
             if (str_contains($line, ':')) { [$name, $value] = explode(':', $line, 2); $headers[strtolower(trim($name))] = trim($value); }
             return $length;
         }];
-    if (!filter_var($host, FILTER_VALIDATE_IP)) $opts[CURLOPT_RESOLVE] = [
-        $host.':'.$port.':'.(str_contains($ips[0], ':') ? '['.$ips[0].']' : $ips[0])
-    ];
     if ($stream && !$manifest) {
         $opts[CURLOPT_WRITEFUNCTION] = static function ($curl, $chunk) use (&$status, &$headers, &$sent) {
             if ($status >= 300 && $status < 400) return strlen($chunk);
@@ -201,16 +156,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if (($data['mode'] ?? '') === 'logout') { $_SESSION = []; session_destroy(); header('Content-Type: application/json'); echo '{"ok":true}'; exit; }
     $acc = account();
-    if (in_array($data['action'] ?? '', ['get_live_categories', 'get_live_streams'], true)) {
-        $playlist = live_m3u_data($acc);
-        if ($playlist !== null) {
-            if (($data['action'] ?? '') === 'get_live_streams') $_SESSION['xtream']['direct_sources'] = $playlist['sources'];
-            $result = ($data['action'] ?? '') === 'get_live_categories' ? $playlist['categories'] : $playlist['streams'];
-            header('Content-Type: application/json; charset=utf-8');
-            echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            session_write_close(); exit;
-        }
-    }
     session_write_close();
     $query = ['username'=>$acc['username'], 'password'=>$acc['password']];
     if (!empty($data['action'])) $query['action'] = (string)$data['action'];
@@ -233,11 +178,6 @@ if ($mode === 'media') {
     $kind = (string)($_GET['kind'] ?? ''); $id = (string)($_GET['id'] ?? ''); $ext = (string)($_GET['ext'] ?? '');
     $dirs = ['live'=>'live', 'vod'=>'movie', 'series'=>'series'];
     if (!isset($dirs[$kind]) || !preg_match('/^[a-zA-Z0-9_-]+$/', $id) || !preg_match('/^[a-zA-Z0-9]+$/', $ext)) fail(400, 'Geçersiz yayın.');
-    if ($kind === 'live' && isset($_SESSION['xtream']['direct_sources'][$id])) {
-        $url = $_SESSION['xtream']['direct_sources'][$id];
-        register_media_host($url);
-        upstream($url, true);
-    }
     $url = $acc['server'].'/'.$dirs[$kind].'/'.rawurlencode($acc['username']).'/'.rawurlencode($acc['password']).'/'.rawurlencode($id).'.'.$ext;
     upstream($url, true);
 }
