@@ -4,12 +4,16 @@ declare(strict_types=1);
 session_start();
 header('X-Content-Type-Options: nosniff');
 
-function fail(int $status, string $message): never {
+function fail(int $status, string $message): void {
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode(['error' => $message], JSON_UNESCAPED_UNICODE);
     exit;
 }
+
+function has_text(string $value, string $part): bool { return strpos($value, $part) !== false; }
+function has_prefix(string $value, string $prefix): bool { return substr($value, 0, strlen($prefix)) === $prefix; }
+function has_suffix(string $value, string $suffix): bool { return $suffix === '' || substr($value, -strlen($suffix)) === $suffix; }
 
 function account(): array {
     if (empty($_SESSION['xtream']) || !is_array($_SESSION['xtream'])) fail(401, 'Önce Xtream hesabına bağlan.');
@@ -43,7 +47,7 @@ function register_media_host(string $url): void {
     if (!in_array($host, $hosts, true)) { $hosts[] = $host; $_SESSION['xtream']['hosts'] = $hosts; }
 }
 
-function upstream(string $url, bool $stream = false, int $redirects = 0): never {
+function upstream(string $url, bool $stream = false, int $redirects = 0): void {
     $acc = account();
     $target = parse_url($url);
     $origin = parse_url($acc['server']);
@@ -56,7 +60,7 @@ function upstream(string $url, bool $stream = false, int $redirects = 0): never 
     if (!$ips) fail(400, 'Geçersiz yayın adresi.');
 
     $path = strtolower(parse_url($url, PHP_URL_PATH) ?: '');
-    $manifest = $stream && str_ends_with($path, '.m3u8');
+    $manifest = $stream && has_suffix($path, '.m3u8');
     $ch = curl_init($url);
     $headers = [];
     $status = 0;
@@ -64,11 +68,11 @@ function upstream(string $url, bool $stream = false, int $redirects = 0): never 
     $opts = [CURLOPT_RETURNTRANSFER => !$stream || $manifest, CURLOPT_FOLLOWLOCATION => false, CURLOPT_CONNECTTIMEOUT => 12,
         CURLOPT_TIMEOUT => $stream && !$manifest ? 0 : 30, CURLOPT_SSL_VERIFYPEER => true, CURLOPT_SSL_VERIFYHOST => 2,
         CURLOPT_USERAGENT => 'TeslaStream/1.0', CURLOPT_RESOLVE => [
-            $host.':'.$port.':'.(str_contains($ips[0], ':') ? '['.$ips[0].']' : $ips[0])
+            $host.':'.$port.':'.(has_text($ips[0], ':') ? '['.$ips[0].']' : $ips[0])
         ], CURLOPT_HEADERFUNCTION => static function ($curl, $line) use (&$headers, &$status) {
             $length = strlen($line);
             if (preg_match('~^HTTP/\S+\s+(\d+)~', $line, $m)) $status = (int)$m[1];
-            if (str_contains($line, ':')) { [$name, $value] = explode(':', $line, 2); $headers[strtolower(trim($name))] = trim($value); }
+            if (has_text($line, ':')) { [$name, $value] = explode(':', $line, 2); $headers[strtolower(trim($name))] = trim($value); }
             return $length;
         }];
     if ($stream && !$manifest) {
@@ -85,7 +89,7 @@ function upstream(string $url, bool $stream = false, int $redirects = 0): never 
         $opts[CURLOPT_HEADERFUNCTION] = static function ($curl, $line) use (&$headers, &$status) {
             $length = strlen($line);
             if (preg_match('~^HTTP/\S+\s+(\d+)~', $line, $m)) $status = (int)$m[1];
-            elseif (str_contains($line, ':')) { [$name, $value] = explode(':', $line, 2); $headers[strtolower(trim($name))] = trim($value); }
+            elseif (has_text($line, ':')) { [$name, $value] = explode(':', $line, 2); $headers[strtolower(trim($name))] = trim($value); }
             return $length;
         };
     }
@@ -115,14 +119,14 @@ function upstream(string $url, bool $stream = false, int $redirects = 0): never 
     http_response_code($status ?: 200);
     header('Content-Type: '.$type);
     foreach (['content-length'=>'Content-Length','content-range'=>'Content-Range','accept-ranges'=>'Accept-Ranges'] as $key=>$name) if (isset($headers[$key])) header($name.': '.$headers[$key]);
-    if ($stream && (str_contains(strtolower($type), 'mpegurl') || str_ends_with(strtolower(parse_url($url, PHP_URL_PATH) ?: ''), '.m3u8'))) {
+    if ($stream && (has_text(strtolower($type), 'mpegurl') || has_suffix(strtolower(parse_url($url, PHP_URL_PATH) ?: ''), '.m3u8'))) {
         $base = $url;
         $rewrite = static function (string $uri) use ($base): string {
             $absolute = resolve_uri($base, $uri);
             register_media_host($absolute);
             return 'proxy.php?mode=resource&url='.rawurlencode(base64_encode($absolute));
         };
-        $body = preg_replace_callback('/URI="([^"]+)"/', static fn($m) => 'URI="'.$rewrite($m[1]).'"', $body);
+        $body = preg_replace_callback('/URI="([^"]+)"/', static function ($m) use ($rewrite) { return 'URI="'.$rewrite($m[1]).'"'; }, $body);
         $lines = preg_split('/\r?\n/', $body);
         foreach ($lines as &$line) if ($line !== '' && $line[0] !== '#') $line = $rewrite($line);
         header('Content-Type: application/vnd.apple.mpegurl');
@@ -137,7 +141,7 @@ function resolve_uri(string $base, string $relative): string {
     if (preg_match('~^https?://~i', $relative)) return $relative;
     $p = parse_url($base);
     $root = $p['scheme'].'://'.$p['host'].(isset($p['port']) ? ':'.$p['port'] : '');
-    if (str_starts_with($relative, '/')) return $root.$relative;
+    if (has_prefix($relative, '/')) return $root.$relative;
     $dir = preg_replace('~/[^/]*$~', '/', $p['path'] ?? '/');
     $parts = [];
     foreach (explode('/', $dir.$relative) as $part) { if ($part === '..') array_pop($parts); elseif ($part !== '' && $part !== '.') $parts[] = $part; }

@@ -1,6 +1,6 @@
 # TeslaStream
 
-HTML, CSS, JavaScript ve Xtream isteklerini aynı alan adından ileten küçük bir PHP proxy'si kullanır. PHP curl eklentisi gerekir.
+HTML, CSS, JavaScript ve Xtream isteklerini aynı alan adından ileten küçük bir PHP proxy'si kullanır. PHP 7.3 veya üstü ve cURL eklentisi gerekir.
 
 ## Kurulum
 1. ZIP içeriğini açın.
