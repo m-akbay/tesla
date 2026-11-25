@@ -14,7 +14,7 @@ Veritabanı veya build adımı gerekmez. HLS.js CDN üzerinden yüklenir.
 Xtream API ve HLS/medya istekleri `proxy.php` üzerinden sunucudan sağlayıcıya gider; sağlayıcının tarayıcıya CORS izni vermesi gerekmez. Proxy aynı sağlayıcı alan adına giden istekleri kabul eder. Sağlayıcının kendisi erişimi engelliyorsa, TLS veya kimlik doğrulama şartları uyuşmuyorsa proxy bunu aşamaz.
 
 ## Güvenlik
-Xtream bilgileri ve favoriler localStorage içinde tutulur; tarayıcı verileri silinene veya uygulama oturumu kapatana kadar kalır. Proxy oturumu PHP session çereziyle yönetilir; yayın kullanıcı bilgileri medya URL'sinde taşınmaz. Yalnızca kişisel cihazda, HTTPS ile kullanın ve ortak cihazlarda oturumu kapatın.
+Xtream bilgileri ve favoriler localStorage içinde tutulur; tarayıcı verileri silinene veya uygulama oturumu kapatana kadar kalır. Canlı TV listesi sağlayıcının `get.php` M3U playlist'inden alınır; kanalın playlist'te verilen doğrudan yayın URL'si PHP session içinde tutulur. Proxy oturumu PHP session çereziyle yönetilir. Yalnızca kişisel cihazda, HTTPS ile kullanın ve ortak cihazlarda oturumu kapatın.
 
 ## Kapsam
 - Xtream login doğrulaması
