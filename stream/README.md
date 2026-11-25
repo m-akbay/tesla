@@ -21,7 +21,7 @@ Xtream bilgileri ve favoriler localStorage içinde tutulur; tarayıcı verileri 
 - Canlı TV, film ve dizi katalogları
 - Kategori filtreleme, arama, favoriler
 - Dizi sezon/bölüm seçimi
-- HLS.js ile m3u8 canlı yayın oynatma ve video oynatıcı
+- HLS.js ile m3u8 ve mpegts.js ile MPEG-TS canlı yayın oynatma
 - Responsive, yatay Tesla ekranına uygun koyu arayüz
 
 Sağlayıcıların Xtream API uyumluluğu, CORS ayarları ve stream uzantıları değişebilir. EPG ekranı, kanal zapping ve alternatif uzantı seçimi sonraki geliştirme adımlarıdır. Yalnızca erişim hakkınız olan yayınları kullanın; DRM koruması aşılmaz.
