@@ -16,37 +16,78 @@ function account(): array {
     return $_SESSION['xtream'];
 }
 
-function upstream(string $url, bool $stream = false): never {
+function public_ips(string $host): array {
+    if (filter_var($host, FILTER_VALIDATE_IP)) {
+        return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) ? [$host] : [];
+    }
+    $records = @dns_get_record($host, DNS_A | DNS_AAAA) ?: [];
+    $ips = [];
+    foreach ($records as $record) {
+        $ip = $record['ip'] ?? $record['ipv6'] ?? null;
+        if ($ip) $ips[] = $ip;
+    }
+    if (!$ips) $ips = @gethostbynamel($host) ?: [];
+    foreach ($ips as $ip) if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return [];
+    return array_values(array_unique($ips));
+}
+
+function register_media_host(string $url): void {
+    $parts = parse_url($url);
+    $host = strtolower($parts['host'] ?? '');
+    if (!$host || !in_array($parts['scheme'] ?? '', ['http', 'https'], true) || isset($parts['user']) || isset($parts['pass'])) fail(400, 'Yönlendirilen yayın sunucusu geçersiz.');
+    $ips = public_ips($host);
+    if (!$ips) fail(400, 'Yönlendirilen yayın sunucusu geçersiz.');
+    $account = $_SESSION['xtream'] ?? [];
+    $originHost = strtolower(parse_url($account['server'] ?? '', PHP_URL_HOST) ?: '');
+    $hosts = $account['hosts'] ?? ($originHost ? [$originHost] : []);
+    if (!in_array($host, $hosts, true)) { $hosts[] = $host; $_SESSION['xtream']['hosts'] = $hosts; }
+}
+
+function upstream(string $url, bool $stream = false, int $redirects = 0): never {
     $acc = account();
-    session_write_close();
     $target = parse_url($url);
     $origin = parse_url($acc['server']);
-    if (!$target || !$origin || !in_array($target['scheme'] ?? '', ['http', 'https'], true) ||
-        strtolower($target['host'] ?? '') !== strtolower($origin['host'] ?? '') ||
-        ($target['port'] ?? null) !== ($origin['port'] ?? null)) fail(400, 'Geçersiz yayın adresi.');
+    $host = strtolower($target['host'] ?? '');
+    $port = $target['port'] ?? (($target['scheme'] ?? '') === 'https' ? 443 : 80);
+    $trusted = $acc['hosts'] ?? [strtolower($origin['host'] ?? '')];
+    if (!$target || !$origin || !in_array($target['scheme'] ?? '', ['http', 'https'], true) || isset($target['user']) || isset($target['pass']) ||
+        !in_array($host, $trusted, true)) fail(400, 'Geçersiz yayın adresi.');
+    $ips = public_ips($host);
+    if (!$ips) fail(400, 'Geçersiz yayın adresi.');
 
     $path = strtolower(parse_url($url, PHP_URL_PATH) ?: '');
     $manifest = $stream && str_ends_with($path, '.m3u8');
     $ch = curl_init($url);
     $headers = [];
+    $status = 0;
+    $sent = false;
     $opts = [CURLOPT_RETURNTRANSFER => !$stream || $manifest, CURLOPT_FOLLOWLOCATION => false, CURLOPT_CONNECTTIMEOUT => 12,
         CURLOPT_TIMEOUT => $stream && !$manifest ? 0 : 30, CURLOPT_SSL_VERIFYPEER => true, CURLOPT_SSL_VERIFYHOST => 2,
-        CURLOPT_USERAGENT => 'TeslaStream/1.0', CURLOPT_HEADERFUNCTION => static function ($curl, $line) use (&$headers) {
+        CURLOPT_USERAGENT => 'TeslaStream/1.0', CURLOPT_RESOLVE => [
+            $host.':'.$port.':'.(str_contains($ips[0], ':') ? '['.$ips[0].']' : $ips[0])
+        ], CURLOPT_HEADERFUNCTION => static function ($curl, $line) use (&$headers, &$status) {
             $length = strlen($line);
+            if (preg_match('~^HTTP/\S+\s+(\d+)~', $line, $m)) $status = (int)$m[1];
             if (str_contains($line, ':')) { [$name, $value] = explode(':', $line, 2); $headers[strtolower(trim($name))] = trim($value); }
             return $length;
         }];
     if ($stream && !$manifest) {
-        $opts[CURLOPT_HEADERFUNCTION] = static function ($curl, $line) {
+        $opts[CURLOPT_WRITEFUNCTION] = static function ($curl, $chunk) use (&$status, &$headers, &$sent) {
+            if ($status >= 300 && $status < 400) return strlen($chunk);
+            if (!$sent) {
+                if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+                http_response_code($status ?: 200);
+                foreach (['content-type'=>'Content-Type','content-range'=>'Content-Range','accept-ranges'=>'Accept-Ranges','content-length'=>'Content-Length'] as $key=>$name) if (isset($headers[$key])) header($name.': '.$headers[$key]);
+                $sent = true;
+            }
+            echo $chunk; flush(); return strlen($chunk);
+        };
+        $opts[CURLOPT_HEADERFUNCTION] = static function ($curl, $line) use (&$headers, &$status) {
             $length = strlen($line);
-            if (preg_match('~^HTTP/\S+\s+(\d+)~', $line, $m)) http_response_code((int)$m[1]);
-            elseif (stripos($line, 'Content-Type:') === 0) header('Content-Type: '.trim(substr($line, 13)));
-            elseif (stripos($line, 'Content-Range:') === 0) header('Content-Range: '.trim(substr($line, 14)));
-            elseif (stripos($line, 'Accept-Ranges:') === 0) header('Accept-Ranges: '.trim(substr($line, 14)));
-            elseif (stripos($line, 'Content-Length:') === 0) header('Content-Length: '.trim(substr($line, 15)));
+            if (preg_match('~^HTTP/\S+\s+(\d+)~', $line, $m)) $status = (int)$m[1];
+            elseif (str_contains($line, ':')) { [$name, $value] = explode(':', $line, 2); $headers[strtolower(trim($name))] = trim($value); }
             return $length;
         };
-        $opts[CURLOPT_WRITEFUNCTION] = static function ($curl, $chunk) { echo $chunk; flush(); return strlen($chunk); };
     }
     if ($stream && !empty($_SERVER['HTTP_RANGE'])) $opts[CURLOPT_RANGE] = preg_replace('/[^0-9,-]/', '', $_SERVER['HTTP_RANGE']);
     curl_setopt_array($ch, $opts);
@@ -56,7 +97,20 @@ function upstream(string $url, bool $stream = false): never {
     if ($body === false) { $err = curl_error($ch); curl_close($ch); fail(502, 'Sağlayıcıya ulaşılamadı: '.$err); }
     curl_close($ch);
 
-    if ($stream && !$manifest) exit;
+    if ($status >= 300 && $status < 400 && !empty($headers['location'])) {
+        if ($redirects >= 5) fail(502, 'Sağlayıcı çok fazla yönlendirme yaptı.');
+        $next = resolve_uri($url, $headers['location']);
+        register_media_host($next);
+        upstream($next, $stream, $redirects + 1);
+    }
+    if ($stream && !$manifest) {
+        if (!$sent) {
+            if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+            http_response_code($status ?: 200);
+            foreach (['content-type'=>'Content-Type','content-range'=>'Content-Range','accept-ranges'=>'Accept-Ranges','content-length'=>'Content-Length'] as $key=>$name) if (isset($headers[$key])) header($name.': '.$headers[$key]);
+        }
+        exit;
+    }
 
     http_response_code($status ?: 200);
     header('Content-Type: '.$type);
@@ -65,6 +119,7 @@ function upstream(string $url, bool $stream = false): never {
         $base = $url;
         $rewrite = static function (string $uri) use ($base): string {
             $absolute = resolve_uri($base, $uri);
+            register_media_host($absolute);
             return 'proxy.php?mode=resource&url='.rawurlencode(base64_encode($absolute));
         };
         $body = preg_replace_callback('/URI="([^"]+)"/', static fn($m) => 'URI="'.$rewrite($m[1]).'"', $body);
@@ -72,8 +127,9 @@ function upstream(string $url, bool $stream = false): never {
         foreach ($lines as &$line) if ($line !== '' && $line[0] !== '#') $line = $rewrite($line);
         header('Content-Type: application/vnd.apple.mpegurl');
         header('Content-Length: '.strlen(implode("\n", $lines)));
+        if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
         echo implode("\n", $lines);
-    } else echo $body;
+    } else { if (session_status() === PHP_SESSION_ACTIVE) session_write_close(); echo $body; }
     exit;
 }
 
@@ -95,7 +151,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $parts = $server ? parse_url($server) : false;
         if (!$parts || !in_array($parts['scheme'] ?? '', ['http', 'https'], true) || empty($data['username']) || !isset($data['password'])) fail(400, 'Sunucu adresini ve giriş bilgilerini kontrol et.');
         session_regenerate_id(true);
-        $_SESSION['xtream'] = ['server'=>rtrim($server, '/'), 'username'=>(string)$data['username'], 'password'=>(string)$data['password']];
+        $_SESSION['xtream'] = ['server'=>rtrim($server, '/'), 'username'=>(string)$data['username'], 'password'=>(string)$data['password'], 'hosts'=>[strtolower($parts['host'])]];
         header('Content-Type: application/json; charset=utf-8'); echo '{"ok":true}'; exit;
     }
     if (($data['mode'] ?? '') === 'logout') { $_SESSION = []; session_destroy(); header('Content-Type: application/json'); echo '{"ok":true}'; exit; }
